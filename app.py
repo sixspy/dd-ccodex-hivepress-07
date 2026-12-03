@@ -403,9 +403,12 @@ def api_samples(
 @app.post("/api/samples")
 def api_capture_sample(body: SampleBody, authorization: str | None = Header(default=None)):
     user = actor_from(authorization, write=True)
+    # hivepress-07：正式湿度写口使用每请求独立连接，配合 humid:stub 令牌与
+    # 同事务闸，保证并发双请求下共享连接不串游标、败方不落正式湿度行。
+    conn = store.open_db()
     try:
         return grade_flow.capture_sample(
-            db(),
+            conn,
             fill_id=body.fill_id,
             moisture_pct=body.moisture_pct,
             brix=body.brix,
@@ -413,6 +416,8 @@ def api_capture_sample(body: SampleBody, authorization: str | None = Header(defa
         )
     except Exception as e:
         raise map_err(e) from e
+    finally:
+        conn.close()
 
 
 @app.get("/api/grades")
@@ -517,7 +522,10 @@ def api_humid_get(authorization: str | None = Header(default=None)):
 @app.patch("/api/stubs/humid")
 def api_humid_patch(body: HumidBody, authorization: str | None = Header(default=None)):
     user = actor_from(authorization, write=True)
-    return humid_stub.patch_state(db(), body.linked, body.last_rh, user["login_name"])
+    try:
+        return humid_stub.patch_state(db(), body.linked, body.last_rh, user["login_name"])
+    except Exception as e:
+        raise map_err(e) from e
 
 
 @app.get("/api/mutex")

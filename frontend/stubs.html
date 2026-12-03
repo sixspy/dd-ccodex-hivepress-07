@@ -28,8 +28,8 @@
         <div class="row"><button id="saveOptics">保存折光仪</button></div>
       </div>
       <div class="card">
-        <h2>蜂箱湿度计空桩</h2>
-        <p class="muted">开摇蜜场次前须接通；禁止用缓存湿度糊弄开场闸。</p>
+        <h2>蜂箱湿度计空桩 <span id="humidBadge"></span></h2>
+        <p class="muted">开摇蜜场次前须接通；hivepress-07 起，未接通时接通校验与正式湿度写入同事务拒写，禁止用残留缓存湿度回填。</p>
         <div id="humid" class="hero-note">…</div>
         <label>接通</label>
         <select id="humid_linked"><option value="1">接通</option><option value="0">断开</option></select>
@@ -70,7 +70,15 @@
       const humid = await HP.api("/api/stubs/humid");
       const mx = await HP.api("/api/mutex");
       document.getElementById("optics").textContent = `linked=${optics.linked} · brix=${optics.last_brix ?? "-"} · ${optics.updated_at || ""}`;
-      document.getElementById("humid").textContent = `linked=${humid.linked} · rh=${humid.last_rh ?? "-"} · ${humid.updated_at || ""}`;
+      const humidBadge = document.getElementById("humidBadge");
+      if (humidBadge) {
+        humidBadge.innerHTML = humid.green
+          ? HP.badge("真绿·已接通可桥接", "")
+          : HP.badge(`假红·${humid.gate_code || "未通"}·禁写正式湿度`, "bad");
+      }
+      document.getElementById("humid").textContent =
+        `通码 linked=${humid.linked}（${humid.gate_code || (humid.linked ? "通" : "未通")}）· rh=${humid.last_rh ?? "-"} · 回填许可=${humid.backfill_allowed ? "是" : "否"} · ${humid.updated_at || ""}` +
+        (humid.reason ? `｜${humid.reason}` : "");
       document.getElementById("optics_linked").value = optics.linked ? "1" : "0";
       document.getElementById("humid_linked").value = humid.linked ? "1" : "0";
       if (optics.last_brix != null) document.getElementById("last_brix").value = optics.last_brix;

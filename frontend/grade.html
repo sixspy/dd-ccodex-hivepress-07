@@ -20,7 +20,8 @@
     <div class="grid two">
       <div class="card">
         <h2>采样</h2>
-        <p class="muted">仅已封存桶批可采样。留空水分/糖度时走折光仪空桩；未接通禁止缓存顶替。</p>
+        <p class="muted">仅已封存桶批可采样。蜂箱湿度计空桩未接通时，接通校验与正式湿度写入同事务拒写、正式湿度零新增；留空水分/糖度时走折光仪空桩，未接通禁止缓存顶替。</p>
+        <div id="humidGate" class="hero-note">湿度通码加载中…</div>
         <label>桶批</label><select id="fill_id"></select>
         <label>水分%（可空）</label><input id="moisture_pct" type="number" step="0.1" />
         <label>糖度（可空）</label><input id="brix" type="number" step="0.1" />
@@ -58,6 +59,13 @@
 
     async function refresh() {
       const fills = await HP.api("/api/fills");
+      const humid = await HP.api("/api/stubs/humid");
+      const humidGate = document.getElementById("humidGate");
+      if (humidGate) {
+        humidGate.innerHTML = humid.green
+          ? `蜂箱湿度计空桩：<strong style="color:var(--leaf)">真绿·${HP.escapeHtml(humid.gate_code || "通")}</strong>（rh=${humid.last_rh ?? "-"}），正式湿度写口放行。`
+          : `蜂箱湿度计空桩：<strong style="color:var(--warn)">${HP.escapeHtml(humid.gate_code || "未通")}</strong> — ${HP.escapeHtml(humid.reason || "未接通")}；此时写采样将被同事务拒写，正式湿度零新增。`;
+      }
       const sealed = fills.filter((f) => f.sealed);
       const label = (f) => `${f.fill_code} · ${f.drum_code}`;
       HP.fillSelect(document.getElementById("fill_id"), sealed, "id", label);

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from backend import optics_stub, store
+from backend import humid_stub, optics_stub, store
 from backend.mutex import acquire, release, require_holder
 from backend.policy import PolicyError, assert_fill_sealed, grade_from_metrics
 
@@ -45,27 +45,69 @@ def capture_sample(
             moisture_pct = max(16.0, 95.0 - brix)
         source = "折光仪"
 
-    prev = store.fetchone(
-        conn,
-        "SELECT COALESCE(MAX(seq),0) AS m FROM nectar_samples WHERE fill_id=?",
-        (fill_id,),
-    )
-    seq = int(prev["m"]) + 1 if prev else 1
-    now = datetime.now(timezone.utc).isoformat()
-    cur = conn.execute(
-        """INSERT INTO nectar_samples(fill_id, seq, moisture_pct, brix, source, captured_at)
-           VALUES (?,?,?,?,?,?)""",
-        (fill_id, seq, moisture_pct, brix, source, now),
-    )
-    sid = cur.lastrowid
-    store.write_journal(
-        conn,
-        actor,
-        "sample.capture",
-        f"sample:{sid}",
-        {"moisture": moisture_pct, "brix": brix, "source": source},
-    )
-    conn.commit()
+    # ── hivepress-07 · 甲写法落库口径（择定，禁与乙影子湿度匣交叉混写）──────
+    # 正式湿度写口先抢蜂箱湿度计空桩单例令牌 humid:stub：并发双请求争用时，
+    # 败方在 acquire 处即得 409 并落 lost 痕迹，绝不进入正式行写入。
+    lock_name = humid_stub.HUMID_WRITE_LOCK
+    acquire(conn, lock_name, actor)
+    sid = None
+    try:
+        require_holder(conn, lock_name, actor)
+        # 接通校验与正式湿度写入必须在同一数据库事务：BEGIN IMMEDIATE 持写锁，
+        # 事务内 读通码桥裁定 -> 分配 seq -> 插正式湿度行 -> 写审计 -> 一次提交。
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            verdict = humid_stub.require_connected(conn)
+            prev = store.fetchone(
+                conn,
+                "SELECT COALESCE(MAX(seq),0) AS m FROM nectar_samples WHERE fill_id=?",
+                (fill_id,),
+            )
+            seq = int(prev["m"]) + 1 if prev else 1
+            now = datetime.now(timezone.utc).isoformat()
+            cur = conn.execute(
+                """INSERT INTO nectar_samples(fill_id, seq, moisture_pct, brix, source, captured_at)
+                   VALUES (?,?,?,?,?,?)""",
+                (fill_id, seq, moisture_pct, brix, source, now),
+            )
+            sid = cur.lastrowid
+            store.write_journal(
+                conn,
+                actor,
+                "sample.capture",
+                f"sample:{sid}",
+                {
+                    "moisture": moisture_pct,
+                    "brix": brix,
+                    "source": source,
+                    "humid_code": verdict["code"],
+                    "humid_rh": verdict["last_rh"],
+                    "ruling": "jia-same-transaction",
+                },
+            )
+            conn.commit()
+        except PolicyError as gate_exc:
+            # 未接通：回滚整个写事务 -> 正式湿度区保持零新增行；拦截审计独立留痕。
+            conn.rollback()
+            if "蜂箱湿度计空桩" in str(gate_exc):
+                store.write_journal(
+                    conn,
+                    actor,
+                    "humid.gate_blocked",
+                    "humid:stub",
+                    {
+                        "fill_id": fill_id,
+                        "reason": str(gate_exc),
+                        "formal_rh_rows_added": 0,
+                    },
+                )
+                conn.commit()
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+    finally:
+        release(conn, lock_name, actor)
     return store.fetchone(conn, "SELECT * FROM nectar_samples WHERE id=?", (sid,))
 
 
